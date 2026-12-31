@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tenis VR</title>
+<link rel="icon" href="icono.png">
+<style>
+:root{--azul:#24508f;--noche:#0f2136;--linea:#f4f5ee;--pelota:#d3ea3a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--noche);color:var(--linea);font-family:"Trebuchet MS","Segoe UI",system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none}
+#panel{position:fixed;left:0;top:0;bottom:0;width:min(470px,100%);padding:36px 34px;background:rgba(15,33,54,.93);border-right:4px solid var(--linea);display:flex;flex-direction:column;gap:20px;overflow:auto}
+h1{margin:0;font-size:46px;line-height:1;letter-spacing:-.5px}
+p{margin:0;font-size:18px;line-height:1.45}
+button{font:inherit;font-weight:700;border-radius:10px;cursor:pointer;width:100%;text-align:left;padding:20px 22px}
+#jugar{background:var(--pelota);color:#17240a;border:0;font-size:27px}
+#ajustar{background:transparent;color:var(--linea);border:2px solid var(--linea);font-size:19px;padding:16px 20px}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible{outline:4px solid #fff;outline-offset:3px}
+#estado{min-height:26px}
+progress{width:100%;height:10px;accent-color:var(--pelota)}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:7px 16px;font-size:17px;border-top:2px solid rgba(244,245,238,.3);padding-top:18px}
+dt{font-weight:700}dd{margin:0}
+</style>
+
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<main id="panel">
+<h1>Tenis VR</h1>
+<p id="estado" role="status">Cargando la cancha…</p>
+<progress id="barra" max="100" value="0" aria-label="Carga del juego"></progress>
+<button id="jugar" disabled>Jugar</button>
+<button id="ajustar" disabled>Ajustar mi raqueta de verdad</button>
+<dl>
+<dt>Gatillo</dt><dd>empezar, o lanzar la pelota para sacar</dd>
+<dt>X</dt><dd>menú: partido, entrenamientos, hora y cancha</dd>
+<dt>Y</dt><dd>lanzar una pelota</dd>
+<dt>Botón lateral</dt><dd>agarrar la pelota y sacar a mano</dd>
+<dt>Palanca</dt><dd>caminar</dd>
+</dl>
+<p>Todo eso es en la mano que no tiene la raqueta. Deja espacio libre a tu alrededor.</p>
+</main>
+<script src="capas.js"></script>
+<script>if (navigator.xr) new WebXRLayersPolyfill();</script>
+<script src="index.js"></script>
+<script>
+const CONF = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":11309572,"index.wasm":38034280},"focusCanvas":false,"gdextensionLibs":[],"godotPoolSize":4};
+const $ = (i) => document.getElementById(i);
+const decir = (t) => { $('estado').textContent = t; };
+// Los archivos grandes van comprimidos (.gz) y se abren aqui
+let bajado = 0; const TOTAL = 20300000;
+const fetchO = window.fetch.bind(window);
+window.fetch = async (u, o) => {
+	const s = String(u && u.url || u);
+	if (!/\.(wasm|pck)(\?|$)/.test(s)) return fetchO(u, o);
+	const r = await fetchO(s + '.gz', o);
+	if (!r.ok) return r;
+	const partes = []; const lector = r.body.getReader();
+	for (;;) {
+		const {done, value} = await lector.read(); if (done) break;
+		partes.push(value); bajado += value.length; $('barra').value = Math.min(97, bajado / TOTAL * 100);
+	}
+	const todo = new Blob(partes); const m = new Uint8Array(await todo.slice(0, 2).arrayBuffer());
+	const comprimido = m[0] === 0x1f && m[1] === 0x8b;      // algunos servidores ya lo entregan abierto
+	return new Response(comprimido ? todo.stream().pipeThrough(new DecompressionStream('gzip')) : todo.stream(), {status: 200, headers: {'Content-Type': s.includes('.wasm') ? 'application/wasm' : 'application/octet-stream'}});
+};
+// Guardar la sesion de las gafas para poder vibrar los controles
+let sesion = null;
+if (navigator.xr) {
+	const pedir = navigator.xr.requestSession.bind(navigator.xr);
+	navigator.xr.requestSession = async (m, o) => {
+		sesion = await pedir(m, o);
+		sesion.addEventListener('end', () => { sesion = null; });
+		return sesion;
+	};
+}
+window.tenisVibrar = (mano, f, ms) => {
+	if (!sesion) return;
+	for (const i of sesion.inputSources) {
+		const h = i.handedness === mano && i.gamepad && i.gamepad.hapticActuators && i.gamepad.hapticActuators[0];
+		if (h && h.pulse) h.pulse(f, ms);
+	}
+};
+window.tenisEstado = async (e, m) => {
+	if (e === 'listo') {
+		$('barra').hidden = true;
+		const vr = navigator.xr ? await navigator.xr.isSessionSupported('immersive-vr').catch(() => false) : false;
+		const ar = navigator.xr ? await navigator.xr.isSessionSupported('immersive-ar').catch(() => false) : false;
+		$('jugar').disabled = !vr; $('ajustar').disabled = !ar;
+		decir(vr ? 'Listo. Agarra los controles y toca Jugar.' : 'Esta es la cancha. Para jugar, abre este mismo link en el navegador de tus gafas.');
+	} else if (e === 'dentro') decir('Estás jugando.');
+	else if (e === 'fuera') decir('Toca Jugar para volver a la cancha.');
+	else if (e === 'error') decir('Las gafas no dejaron entrar. Recarga la página y prueba otra vez. (' + m + ')');
+};
+$('jugar').onclick = () => window.tenisEntrar('jugar');
+$('ajustar').onclick = () => window.tenisEntrar('ajustar');
+const motor = new Engine(CONF);
+const falta = Engine.getMissingFeatures({threads: false});
+if (falta.length) { $('barra').hidden = true; decir('Este navegador no puede abrir el juego: ' + falta.join(', ')); }
+else motor.startGame()
+	.catch((e) => { $('barra').hidden = true; decir('No cargó el juego. Revisa el internet y recarga la página.'); console.error(e); });
+</script>
+</body>
+</html>
+
